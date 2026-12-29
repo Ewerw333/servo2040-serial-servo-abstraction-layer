@@ -15,7 +15,10 @@ ACTIVE_SERVO_CHANNELS_COUNT = len(SERVO_CONFIG)
 servos = [Servo(i) for i in range(ACTIVE_SERVO_CHANNELS_COUNT)]
 
 LOOP_DT_MS = 20
-max_speed_dps = 250.0
+min_speed_dps = 50
+speed_dps = 250.0
+max_speed_dps = 600.0
+
 clamp = False
 
 current_deg = [cfg[4] for cfg in SERVO_CONFIG]
@@ -70,15 +73,21 @@ try:
                                     write_hw(i, home)
                             else:
                                 update_message("CLAMPING SPEED")
-                            update_message(f"SPD:{max_speed_dps}")
+                            update_message(f"SPD:{speed_dps}")
+                        else:
+                            for i in range(ACTIVE_SERVO_CHANNELS_COUNT):
+                                if known[i]:
+                                    current_deg[i] = target_deg[i]
+                                    write_hw(i, current_deg[i])
+                            update_message("SPEED CLAMPING OFF")
 
                     elif cmd == "SPD" and len(parts) == 2:
                         spd = float(parts[1])
-                        if 10.0 <= spd <= 600.0:
-                            max_speed_dps = spd
+                        if min_speed_dps <= spd <= max_speed_dps:
+                            speed_dps = spd
                             update_message(f"SPD:{spd}")
                         else:
-                            print("ERR,SPD range 10..600")
+                            print(f"ERR,SPD range {min_speed_dps}..{max_speed_dps}")
 
                     elif cmd == "SET" and len(parts) >= 3 and (len(parts) - 1) % 2 == 0:
                         moves = [(int(parts[i]), float(parts[i + 1])) for i in range(1, len(parts), 2)]
@@ -107,7 +116,7 @@ try:
         if time.ticks_diff(now, last_ms) >= LOOP_DT_MS:
             last_ms = now
             if clamp:
-                step = max_speed_dps * (LOOP_DT_MS / 1000.0)
+                step = speed_dps * (LOOP_DT_MS / 1000.0)
                 for i in range(ACTIVE_SERVO_CHANNELS_COUNT):
                     diff = target_deg[i] - current_deg[i]
                     if diff != 0.0:
