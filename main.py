@@ -2,6 +2,15 @@ import sys
 import time
 import uselect
 from servo import Servo, servo2040
+from pimoroni import Analog, AnalogMux
+
+cur_adc = Analog(
+    servo2040.SHARED_ADC,
+    servo2040.CURRENT_GAIN,
+    servo2040.SHUNT_RESISTOR,
+    servo2040.CURRENT_OFFSET,
+)
+mux = AnalogMux(servo2040.ADC_ADDR_0, servo2040.ADC_ADDR_1, servo2040.ADC_ADDR_2)
 
 update_messages = True
 
@@ -105,6 +114,11 @@ try:
                     elif cmd == "HOME":
                         for i in range(ACTIVE_SERVO_CHANNELS_COUNT):
                             set_target(i, SERVO_CONFIG[i][4])
+
+                    elif cmd == "CUR":
+                        mux.select(servo2040.CURRENT_SENSE_ADDR)
+                        amps = cur_adc.read_current()
+                        print(f"CUR,{amps:.3f}")
 
                     else:
                         print("ERR,Bad command:", line)
