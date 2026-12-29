@@ -1,110 +1,120 @@
 import sys
+import time
 import uselect
 from servo import Servo, servo2040
 
-# --- Per-channel hardware calibration & safety limits (index matches servo channel 0..17)
-#     Format: (min_deg, max_deg, trim_offset, inverted, home_deg)
-#     Stores logical angles (0° = neutral); trim & inversion apply right before hardware output. ---#
+update_messages = True
+
+# (min_deg, max_deg, trim_offset, inverted, home_deg)
 SERVO_CONFIG = [
-    (-90.0, 90.0, 0.0, True, 0.0),   # Channel 0
-    (-90.0, 90.0, 0.0, True, 0.0),   # Channel 1
+    (-90.0, 90.0, 0.0, True, 0.0),
+    (-90.0, 90.0, 0.0, True, 0.0),
 ]
 
-if len(SERVO_CONFIG) > servo2040.NUM_SERVOS:
-    raise ValueError(f"SERVO_CONFIG exceeds max channels ({servo2040.NUM_SERVOS})")
+ACTIVE_SERVO_CHANNELS_COUNT = len(SERVO_CONFIG)
+servos = [Servo(i) for i in range(ACTIVE_SERVO_CHANNELS_COUNT)]
 
-# Initialize only the servo channels defined in SERVO_CONFIG
-servos = [Servo(i) for i in range(len(SERVO_CONFIG))]
+LOOP_DT_MS = 20
+max_speed_dps = 250.0
+clamp = False
 
-# --- Serial response configuration ---#
-verbose = True  # Toggle info messages via VERBOSE,1 or VERBOSE,0 (errors always print)
+current_deg = [cfg[4] for cfg in SERVO_CONFIG]
+target_deg = [cfg[4] for cfg in SERVO_CONFIG]
+known = [False] * ACTIVE_SERVO_CHANNELS_COUNT
 
-def send_ok(msg):
-    if verbose:
-        print(f"OK,{msg}")
+def clamp_angle(idx, deg):
+    min_d, max_d, _, _, _ = SERVO_CONFIG[idx]
+    return max(min_d, min(max_d, deg))
 
-def send_err(msg):
-    print(f"ERR,{msg}")
+def write_hw(idx, deg):
+    _, _, trim, inverted, _ = SERVO_CONFIG[idx]
+    servos[idx].value((-deg if inverted else deg) + trim)
 
-def clamp_single_angle(servo_id, requested_deg):
-    min_d, max_d, _, _, _ = SERVO_CONFIG[servo_id]
-    return max(min_d, min(max_d, requested_deg))
+def set_target(idx, deg):
+    clamped = clamp_angle(idx, deg)
+    target_deg[idx] = clamped
+    if not clamp:
+        current_deg[idx] = clamped
+        known[idx] = True
+        write_hw(idx, clamped)
 
-def final_move_servo_request(servo_id, requested_deg):
-    _, _, trim, inverted, _ = SERVO_CONFIG[servo_id]
-    clamped_angle = clamp_single_angle(servo_id, requested_deg)
-    output_angle = (-clamped_angle if inverted else clamped_angle) + trim
-    servos[servo_id].value(output_angle)
-    return clamped_angle
+def update_message(msg):
+    if(update_messages):
+        print(msg)
 
-# --- Non-blocking USB serial listener ---#
 poller = uselect.poll()
 poller.register(sys.stdin, uselect.POLLIN)
 running = True
+last_ms = time.ticks_ms()
 
 try:
     while running:
         if poller.poll(0):
             line = sys.stdin.readline().strip()
-            if not line:
-                continue
+            if line:
+                parts = line.split(",")
+                cmd = parts[0].strip().upper()
+                try:
+                    if cmd == "EXIT":
+                        running = False
 
-            parts = [p.strip() for p in line.split(",")]
-            cmd = parts[0].upper()
+                    elif cmd == "CLAMP" and len(parts) == 2 and parts[1].strip() in ("0", "1"):
+                        clamp = (parts[1].strip() == "1")
+                        if clamp:
+                            if not all(known):
+                                update_message("HOMING AND CLAMPING SPEED")
+                                for i in range(ACTIVE_SERVO_CHANNELS_COUNT):
+                                    home = clamp_angle(i, SERVO_CONFIG[i][4])
+                                    current_deg[i] = target_deg[i] = home
+                                    known[i] = True
+                                    write_hw(i, home)
+                            else:
+                                update_message("CLAMPING SPEED")
+                            update_message(f"SPD:{max_speed_dps}")
 
-            try:
-                if cmd == "EXIT":
-                    print("OK,Shutting down")
-                    running = False
+                    elif cmd == "SPD" and len(parts) == 2:
+                        spd = float(parts[1])
+                        if 10.0 <= spd <= 600.0:
+                            max_speed_dps = spd
+                            update_message(f"SPD:{spd}")
+                        else:
+                            print("ERR,SPD range 10..600")
 
-                elif cmd == "VERBOSE":
-                    if len(parts) == 2 and parts[1] in ("0", "1"):
-                        verbose = (parts[1] == "1")
-                        print(f"OK,VERBOSE={int(verbose)}")
+                    elif cmd == "SET" and len(parts) >= 3 and (len(parts) - 1) % 2 == 0:
+                        moves = [(int(parts[i]), float(parts[i + 1])) for i in range(1, len(parts), 2)]
+                        for idx, _ in moves:
+                            if not (0 <= idx < ACTIVE_SERVO_CHANNELS_COUNT):
+                                raise IndexError("Servo index out of range")
+                        for idx, deg in moves:
+                            set_target(idx, deg)
+
+                    elif cmd == "ALL" and len(parts) == ACTIVE_SERVO_CHANNELS_COUNT + 1:
+                        vals = [float(parts[i + 1]) for i in range(ACTIVE_SERVO_CHANNELS_COUNT)]
+                        for i, deg in enumerate(vals):
+                            set_target(i, deg)
+
+                    elif cmd == "HOME":
+                        for i in range(ACTIVE_SERVO_CHANNELS_COUNT):
+                            set_target(i, SERVO_CONFIG[i][4])
+
                     else:
-                        send_err("VERBOSE expects 0 or 1")
+                        print("ERR,Bad command:", line)
 
-                elif cmd == "SET":
-                    arg_count = len(parts) - 1
-                    if arg_count >= 2 and arg_count % 2 == 0:
-                        moves = []
-                        for i in range(1, len(parts), 2):
-                            idx = int(parts[i])
-                            angle = float(parts[i + 1])
-                            if not (0 <= idx < len(SERVO_CONFIG)):
-                                raise IndexError(f"Servo index {idx} out of range (0..{len(SERVO_CONFIG) - 1})")
-                            moves.append((idx, angle))
-                        for idx, angle in moves:
-                            final_move_servo_request(idx, angle)
-                        send_ok(f"SET,{len(moves)} servos")
-                    else:
-                        send_err("SET expects id,angle pairs")
+                except Exception as e:
+                    print("ERR,", e)
 
-                elif cmd == "ALL":
-                    if len(parts) == len(SERVO_CONFIG) + 1:
-                        requested = [float(parts[i + 1]) for i in range(len(SERVO_CONFIG))]
-                        for i, angle in enumerate(requested):
-                            final_move_servo_request(i, angle)
-                        send_ok(f"ALL,{len(SERVO_CONFIG)} servos")
-                    else:
-                        send_err(f"ALL expected {len(SERVO_CONFIG)} angles, got {len(parts) - 1}")
-
-                elif cmd == "HOME":
-                    for i, (_, _, _, _, home) in enumerate(SERVO_CONFIG):
-                        final_move_servo_request(i, home)
-                    send_ok("HOME")
-
-                else:
-                    send_err(f"Unknown command: {cmd}")
-
-            except ValueError:
-                send_err(f"Invalid number format in: {line}")
-            except IndexError as e:
-                send_err(str(e))
-            except Exception as e:
-                send_err(f"Parser error ({e}) on: {line}")
+        now = time.ticks_ms()
+        if time.ticks_diff(now, last_ms) >= LOOP_DT_MS:
+            last_ms = now
+            if clamp:
+                step = max_speed_dps * (LOOP_DT_MS / 1000.0)
+                for i in range(ACTIVE_SERVO_CHANNELS_COUNT):
+                    diff = target_deg[i] - current_deg[i]
+                    if diff != 0.0:
+                        current_deg[i] = target_deg[i] if abs(diff) <= step else current_deg[i] + (step if diff > 0 else -step)
+                        write_hw(i, current_deg[i])
 
 finally:
     for s in servos:
         s.disable()
-    print("OK,Servos disabled safely")
+    print("Program exited successfully servos disabled")
