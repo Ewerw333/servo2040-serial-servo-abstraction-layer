@@ -1,21 +1,30 @@
 import sys
 import uselect
-import time
-import machine
 from servo import Servo, servo2040
 
-#--- Initialize servos ---#
-OPEN_SERVO_PINS = 16  # Number of servo channels to initialize (up to servo2040.NUM_SERVOS = 18)
-servos = []
-for i in range(OPEN_SERVO_PINS):
-    servos.append(Servo(i))  # i=0 is SERVO_1, i=1 is SERVO_2, etc.
-
-#--- Per-channel hardware calibration & safety limits (index matches servo channel 0..17)
-#    Stores final logical angles; trim is applied at output to offset mounting variation. 45 Deg is 45 degrees IRL ---#
+# --- Per-channel hardware calibration & safety limits (index matches servo channel 0..17)
+#     Format: (min_deg, max_deg, trim_offset, inverted, home_deg)
+#     Stores logical angles (0° = neutral); trim & inversion apply right before hardware output. ---#
 SERVO_CONFIG = [
-    (-90.0, 90, 0, True, 0),  # Servo 0 (min deg, max deg, trim offset, inverted, home deg)
-    (-90.0, 90, 0, True, 0),
+    (-90.0, 90.0, 0.0, True, 0.0),   # Channel 0
+    (-90.0, 90.0, 0.0, True, 0.0),   # Channel 1
 ]
+
+if len(SERVO_CONFIG) > servo2040.NUM_SERVOS:
+    raise ValueError(f"SERVO_CONFIG exceeds max channels ({servo2040.NUM_SERVOS})")
+
+# Initialize only the servo channels defined in SERVO_CONFIG
+servos = [Servo(i) for i in range(len(SERVO_CONFIG))]
+
+# --- Serial response configuration ---#
+verbose = True  # Toggle info messages via VERBOSE,1 or VERBOSE,0 (errors always print)
+
+def send_ok(msg):
+    if verbose:
+        print(f"OK,{msg}")
+
+def send_err(msg):
+    print(f"ERR,{msg}")
 
 def clamp_single_angle(servo_id, requested_deg):
     min_d, max_d, _, _, _ = SERVO_CONFIG[servo_id]
@@ -24,16 +33,11 @@ def clamp_single_angle(servo_id, requested_deg):
 def final_move_servo_request(servo_id, requested_deg):
     _, _, trim, inverted, _ = SERVO_CONFIG[servo_id]
     clamped_angle = clamp_single_angle(servo_id, requested_deg)
-    servos[servo_id].value(-clamped_angle + trim if inverted else clamped_angle + trim)
+    output_angle = (-clamped_angle if inverted else clamped_angle) + trim
+    servos[servo_id].value(output_angle)
     return clamped_angle
 
-def serial_communication_error(error):
-    print("Serial Communication Error", error)
-
-def serial_communication_message(message):
-    print("Serial Communication Message", message)
-
-# 2. Set up non-blocking USB serial listener
+# --- Non-blocking USB serial listener ---#
 poller = uselect.poll()
 poller.register(sys.stdin, uselect.POLLIN)
 running = True
@@ -42,70 +46,65 @@ try:
     while running:
         if poller.poll(0):
             line = sys.stdin.readline().strip()
-            if line == "EXIT":
-                print("Shutting down cleanly...")
-                running = False
-            elif line:
-                # Handle servo angles / commands here
-                print("ACK:", line)
-                try:
-                    parts = line.split(",")
-                    cmd = parts[0].upper()
+            if not line:
+                continue
 
-                    if cmd == "S" and len(parts) >= 3:
-                        idx = int(parts[1])
-                        angle = float(parts[2])
-                        if 0 <= idx < len(SERVO_CONFIG):
-                            angle_actual = final_move_servo_request(idx, angle)
-                            serial_communication_message(f"Servo move request succesfull: Servo_index:{idx},Requested_Angle:{angle}, Actual_Angle:{angle_actual}")
-                        else:
-                            serial_communication_error("Command invalid: {}".format(cmd) + " Servo index out of range")
+            parts = [p.strip() for p in line.split(",")]
+            cmd = parts[0].upper()
 
-                    elif cmd == "SET":
-                        # Expects pairs after "SET": e.g. SET,0,30,1,-15 (so len(parts) - 1 must be even and >= 2)
-                        arg_count = len(parts) - 1
-                        if arg_count >= 2 and arg_count % 2 == 0:
-                            moves = []
-                            # 1. Validate & convert every (servo_id, angle) pair BEFORE moving anything
-                            for i in range(1, len(parts), 2):
-                                idx = int(parts[i])
-                                angle = float(parts[i + 1])
-                                if not (0 <= idx < len(SERVO_CONFIG)):
-                                    raise IndexError(f"Servo index {idx} out of range")
-                                moves.append((idx, angle))
-                            # 2. Execute all validated moves together
-                            for idx, angle in moves:
-                                final_move_servo_request(idx, angle)
-                            serial_communication_message(f"SET executed ({len(moves)} servos)")
+            try:
+                if cmd == "EXIT":
+                    print("OK,Shutting down")
+                    running = False
 
-                        else:
-                            serial_communication_error(f"SET requires id,angle pairs: {line}")
+                elif cmd == "VERBOSE":
+                    if len(parts) == 2 and parts[1] in ("0", "1"):
+                        verbose = (parts[1] == "1")
+                        print(f"OK,VERBOSE={int(verbose)}")
+                    else:
+                        send_err("VERBOSE expects 0 or 1")
 
-                    elif cmd == "ALL":
-                        if len(parts) == len(SERVO_CONFIG) + 1:
-                            requested = [float(parts[i + 1]) for i in range(len(SERVO_CONFIG))]
-                            for i in range(len(SERVO_CONFIG)):
-                                final_move_servo_request(i, requested[i])
-                            serial_communication_message(f"ALL move executed ({len(SERVO_CONFIG)} servos)")
-                        else:
-                            serial_communication_error(
-                                f"ALL length mismatch: expected {len(SERVO_CONFIG)} angles, got {len(parts) - 1}"
-                            )
+                elif cmd == "SET":
+                    arg_count = len(parts) - 1
+                    if arg_count >= 2 and arg_count % 2 == 0:
+                        moves = []
+                        for i in range(1, len(parts), 2):
+                            idx = int(parts[i])
+                            angle = float(parts[i + 1])
+                            if not (0 <= idx < len(SERVO_CONFIG)):
+                                raise IndexError(f"Servo index {idx} out of range (0..{len(SERVO_CONFIG) - 1})")
+                            moves.append((idx, angle))
+                        for idx, angle in moves:
+                            final_move_servo_request(idx, angle)
+                        send_ok(f"SET,{len(moves)} servos")
+                    else:
+                        send_err("SET expects id,angle pairs")
 
-                    elif cmd == "HOME":
-                        for i in range(len(SERVO_CONFIG)):
-                            _, _, _, _, home = SERVO_CONFIG[i]
-                            final_move_servo_request(i, home)
+                elif cmd == "ALL":
+                    if len(parts) == len(SERVO_CONFIG) + 1:
+                        requested = [float(parts[i + 1]) for i in range(len(SERVO_CONFIG))]
+                        for i, angle in enumerate(requested):
+                            final_move_servo_request(i, angle)
+                        send_ok(f"ALL,{len(SERVO_CONFIG)} servos")
+                    else:
+                        send_err(f"ALL expected {len(SERVO_CONFIG)} angles, got {len(parts) - 1}")
 
-                except ValueError:
-                    serial_communication_error(f"Bad number format in command: {line}")
-                except Exception as e:
-                    serial_communication_error(f"Unexpected parser error ({e}) on: {line}")
+                elif cmd == "HOME":
+                    for i, (_, _, _, _, home) in enumerate(SERVO_CONFIG):
+                        final_move_servo_request(i, home)
+                    send_ok("HOME")
 
+                else:
+                    send_err(f"Unknown command: {cmd}")
+
+            except ValueError:
+                send_err(f"Invalid number format in: {line}")
+            except IndexError as e:
+                send_err(str(e))
+            except Exception as e:
+                send_err(f"Parser error ({e}) on: {line}")
 
 finally:
-    # Always runs when the loop exits—even on an error or Ctrl+C
     for s in servos:
         s.disable()
-    print("Servos disabled safely.")
-
+    print("OK,Servos disabled safely")
