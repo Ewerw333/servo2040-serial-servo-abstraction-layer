@@ -14,10 +14,24 @@ mux = AnalogMux(servo2040.ADC_ADDR_0, servo2040.ADC_ADDR_1, servo2040.ADC_ADDR_2
 
 update_messages = True
 
-# (min_deg, max_deg, trim_offset, inverted, home_deg)
+# (min_deg, max_deg, trim_offset, inverted, home_deg, degree adjust scale)
 SERVO_CONFIG = [
-    (-90.0, 90.0, 0.0, True, 0.0),
-    (-90.0, 90.0, 0.0, True, 0.0),
+    (-90.0, 90.0, 0.0, False, 0.0, 1.0),
+    (-90.0, 90.0, 0.0, False, 0.0, 1.0),
+    (-90.0, 90.0, 0.0, False, 0.0, 1.0),
+    (-90.0, 90.0, 0.0, False, 0.0, 1.0),
+    (-90.0, 90.0, 0.0, False, 0.0, 1.0),
+    (-90.0, 90.0, 0.0, False, 0.0, 1.0),
+    (-90.0, 90.0, 0.0, False, 0.0, 1.0),
+    (-90.0, 90.0, 0.0, False, 0.0, 1.0),
+    (-90.0, 90.0, 0.0, False, 0.0, 1.0),
+    (-90.0, 90.0, 0.0, False, 0.0, 1.0),
+    (-90.0, 90.0, 0.0, False, 0.0, 1.0),
+    (-90.0, 90.0, 0.0, False, 0.0, 1.0),
+    (-90.0, 90.0, 0.0, False, 0.0, 1.0),
+    (-90.0, 90.0, 0.0, False, 0.0, 1.0),
+    (-90.0, 90.0, 0.0, False, 0.0, 1.0),
+    (-90.0, 90.0, 0.0, False, 0.0, 1.0),
 ]
 
 ACTIVE_SERVO_CHANNELS_COUNT = len(SERVO_CONFIG)
@@ -35,12 +49,13 @@ target_deg = [cfg[4] for cfg in SERVO_CONFIG]
 known = [False] * ACTIVE_SERVO_CHANNELS_COUNT
 
 def clamp_angle(idx, deg):
-    min_d, max_d, _, _, _ = SERVO_CONFIG[idx]
+    min_d, max_d, _, _, _, _ = SERVO_CONFIG[idx]
     return max(min_d, min(max_d, deg))
 
 def write_hw(idx, deg):
-    _, _, trim, inverted, _ = SERVO_CONFIG[idx]
-    servos[idx].value((-deg if inverted else deg) + trim)
+    _, _, trim, inverted, _, scale = SERVO_CONFIG[idx]
+    phys_deg = ((-deg if inverted else deg) * scale) + trim
+    servos[idx].value(phys_deg)
 
 def set_target(idx, deg):
     clamped = clamp_angle(idx, deg)
