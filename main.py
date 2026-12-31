@@ -14,7 +14,7 @@ mux = AnalogMux(servo2040.ADC_ADDR_0, servo2040.ADC_ADDR_1, servo2040.ADC_ADDR_2
 
 update_messages = True
 
-# (min_deg, max_deg, trim_offset, inverted, home_deg, degree adjust scale)
+# (min_deg, max_deg, trim_offset, inverted, home_deg, degree adjust scaler)
 SERVO_CONFIG = [
     (-90.0, 90.0, 0.0, False, 0.0, 1.0),
     (-90.0, 90.0, 0.0, False, 0.0, 1.0),
